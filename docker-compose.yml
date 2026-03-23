@@ -1,0 +1,40 @@
+services:
+  surrealdb:
+    image: surrealdb/surrealdb:latest
+    command: start --user root --pass root --allow-experimental
+    ports:
+      - "8000:8000"
+    volumes:
+      - surreal_data:/data
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  aristotle:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      SURREAL_URL: ws://surrealdb:8000
+      SURREAL_USER: root
+      SURREAL_PASS: root
+      RUST_LOG: aristotle=info
+    depends_on:
+      - surrealdb
+      - ollama
+
+volumes:
+  surreal_data:
+  ollama_data:

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+
+{% block title %}Upload{% endblock %}
+
+{% block content %}
+<header>
+  <h1>Aristotle</h1>
+  <p class="subtitle">Professional screenplay breakdown powered by local AI</p>
+</header>
+
+<form class="upload-form" action="/jobs" method="post" enctype="multipart/form-data">
+  <label for="file">Screenplay file (.pdf, .fountain, .fdx, .fadein)</label>
+  <input type="file" id="file" name="file" accept=".pdf,.fountain,.fdx,.fadein,.fdr" required>
+  <button type="submit">Analyze Script</button>
+</form>
+{% endblock %}

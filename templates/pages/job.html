@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block title %}Job {{ job_id }}{% endblock %}
+
+{% block content %}
+<a href="/" class="back-link">&larr; New breakdown</a>
+
+<header class="job-header">
+  <h1>Script Breakdown</h1>
+  <p class="job-meta">{{ filename }} &mdash; Job {{ job_id }}</p>
+</header>
+
+<div id="job-status"
+  {% if !terminal %}
+  data-on-load__delay.2000ms="@get('/partials/job-status/{{ job_id }}')"
+  {% endif %}
+>
+  {% include "partials/job_status.html" %}
+</div>
+{% endblock %}

@@ -1,0 +1,30 @@
+<section>
+  <p><span class="badge" data-status="{{ status }}">{{ status }}</span></p>
+
+  {% match error %}
+    {% when Some with (msg) %}
+    <article class="status-panel" role="alert">{{ msg }}</article>
+    {% when None %}
+  {% endmatch %}
+
+  {% match result_json %}
+    {% when Some with (json) %}
+    <section class="results">
+      <h2>Breakdown JSON</h2>
+      <pre>{{ json }}</pre>
+    </section>
+    {% when None %}
+  {% endmatch %}
+
+  {% match result_markdown %}
+    {% when Some with (md) %}
+    <section class="results">
+      <h2>Breakdown Report</h2>
+      <article class="markdown-output">{{ md }}</article>
+    </section>
+    {% when None %}
+      {% if !terminal %}
+      <article class="status-panel">Processing&hellip;</article>
+      {% endif %}
+  {% endmatch %}
+</section>

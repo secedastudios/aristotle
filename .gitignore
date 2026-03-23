@@ -1,0 +1,5 @@
+/target/
+.env
+surreal-data/
+*.db
+data.db
