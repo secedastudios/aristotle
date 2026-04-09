@@ -1,2 +1,0 @@
-#V2
-REMOVE TABLE jobs; REMOVE TABLE chunks; REMOVE TABLE entities; REMOVE TABLE scene_entity;
