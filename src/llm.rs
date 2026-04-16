@@ -1,21 +1,35 @@
+//! LLM client with pluggable backends (Ollama and Anthropic).
+//!
+//! Both backends stream responses token-by-token, printing to stdout as they
+//! arrive so you can watch the LLM think in the terminal. The full response
+//! is accumulated and returned as a single string.
+//!
+//! Embeddings always go through Ollama (nomic-embed-text by default) since
+//! Anthropic doesn't have an embedding API. Input text is truncated to
+//! [`EMBED_CHAR_LIMIT`] characters to stay within the embedding model's
+//! context window.
+
 use crate::config::{Config, LlmProvider};
 use crate::models::{
     OllamaChatRequest, OllamaEmbedRequest, OllamaEmbedResponse, OllamaMessage, OllamaOptions,
 };
-use reqwest::Response;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use tracing::info;
+
+/// nomic-embed-text has an 8192-token context window. At ~1.3 chars/token
+/// for English, 6000 chars keeps us comfortably under.
+const EMBED_CHAR_LIMIT: usize = 6000;
 
 #[derive(Clone)]
 pub struct LlmClient {
     http: reqwest::Client,
     provider: LlmProvider,
-    // Ollama
     ollama_url: String,
     ollama_model: String,
     embed_model: String,
     num_ctx: usize,
-    // Anthropic
     anthropic_key: Option<String>,
     anthropic_model: String,
     anthropic_max_tokens: usize,
@@ -64,6 +78,8 @@ struct AnthropicDelta {
 }
 
 impl LlmClient {
+    /// Build from app config. Copies out the fields it needs so the
+    /// config doesn't need to live as long as the client.
     pub fn new(cfg: &Config) -> Self {
         Self {
             http: reqwest::Client::new(),
@@ -78,7 +94,9 @@ impl LlmClient {
         }
     }
 
-    /// Send a chat completion request, routing to the configured provider.
+    /// Send a system + user message and get back the full response text.
+    /// Routes to Ollama or Anthropic based on `LLM_PROVIDER` config.
+    /// Tokens stream to stdout in real time.
     pub async fn chat(
         &self,
         system_prompt: &str,
@@ -90,30 +108,33 @@ impl LlmClient {
         }
     }
 
-    /// Generate embeddings via Ollama (used for RAG regardless of chat provider).
+    /// Generate a 768-dimensional embedding vector via Ollama.
+    /// Always uses the Ollama embed model regardless of the chat provider.
+    /// Input is truncated to [`EMBED_CHAR_LIMIT`] chars.
     pub async fn embed(&self, text: &str) -> Result<Vec<f32>, reqwest::Error> {
+        let truncated: String = text.chars().take(EMBED_CHAR_LIMIT).collect();
         let req = OllamaEmbedRequest {
             model: self.embed_model.clone(),
-            input: text.into(),
+            input: truncated,
         };
 
-        let resp = self
-            .http
+        self.http
             .post(format!("{}/api/embed", self.ollama_url))
             .json(&req)
             .send()
             .await?
             .json::<OllamaEmbedResponse>()
-            .await?;
-
-        Ok(resp.embeddings.into_iter().next().unwrap_or_default())
+            .await
+            .map(|resp| resp.embeddings.into_iter().next().unwrap_or_default())
     }
 
     // ── Ollama backend ──
 
+    /// Rough estimate of how many tokens the prompts need, rounded up to
+    /// the nearest 4096 with 30% headroom for output. Keeps us from always
+    /// allocating the full 65k context when a scene only needs 8k.
     fn estimate_ctx(&self, system_prompt: &str, user_prompt: &str) -> usize {
-        let input_chars = system_prompt.len() + user_prompt.len();
-        let input_tokens = input_chars / 4;
+        let input_tokens = (system_prompt.len() + user_prompt.len()) / 4;
         let needed = ((input_tokens as f64 * 1.3) as usize).next_multiple_of(4096);
         needed.clamp(8192, self.num_ctx)
     }
@@ -124,7 +145,6 @@ impl LlmClient {
         user_prompt: &str,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let num_ctx = self.estimate_ctx(system_prompt, user_prompt);
-
         let req = OllamaChatRequest {
             model: self.ollama_model.clone(),
             messages: vec![
@@ -143,7 +163,7 @@ impl LlmClient {
 
         info!(provider = "ollama", model = %self.ollama_model, num_ctx, "streaming LLM response");
 
-        let resp: Response = self
+        let resp = self
             .http
             .post(format!("{}/api/chat", self.ollama_url))
             .json(&req)
@@ -151,19 +171,16 @@ impl LlmClient {
             .await?;
 
         let mut full_response = String::new();
-        let mut bytes_stream = resp.bytes_stream();
+        let mut stream = resp.bytes_stream();
 
-        use futures::StreamExt;
-        while let Some(chunk_result) = bytes_stream.next().await {
-            let bytes = chunk_result?;
-            let text = String::from_utf8_lossy(&bytes);
-            for line in text.lines() {
-                if line.is_empty() {
-                    continue;
-                }
-                if let Ok(chunk) = serde_json::from_str::<OllamaStreamChunk>(line) {
+        while let Some(bytes) = stream.next().await {
+            let bytes = bytes?;
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .filter(|line| !line.is_empty())
+                .filter_map(|line| serde_json::from_str::<OllamaStreamChunk>(line).ok())
+                .for_each(|chunk| {
                     if let Some(msg) = &chunk.message {
-                        use std::io::Write;
                         print!("{}", msg.content);
                         std::io::stdout().flush().ok();
                         full_response.push_str(&msg.content);
@@ -171,8 +188,7 @@ impl LlmClient {
                     if chunk.done {
                         println!();
                     }
-                }
-            }
+                });
         }
 
         Ok(full_response)
@@ -220,32 +236,26 @@ impl LlmClient {
         }
 
         let mut full_response = String::new();
-        let mut bytes_stream = resp.bytes_stream();
+        let mut stream = resp.bytes_stream();
 
-        use futures::StreamExt;
-        while let Some(chunk_result) = bytes_stream.next().await {
-            let bytes = chunk_result?;
-            let text = String::from_utf8_lossy(&bytes);
-            for line in text.lines() {
-                // Anthropic SSE format: "data: {json}"
-                let line = line.trim();
-                if !line.starts_with("data: ") {
+        while let Some(bytes) = stream.next().await {
+            let bytes = bytes?;
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                let Some(json) = line.trim().strip_prefix("data: ") else {
                     continue;
-                }
-                let json = &line[6..];
+                };
                 if json == "[DONE]" {
                     break;
                 }
-                if let Ok(event) = serde_json::from_str::<AnthropicStreamEvent>(json) {
+                let Ok(event) = serde_json::from_str::<AnthropicStreamEvent>(json) else {
+                    continue;
+                };
+
+                if let Some(text) = event.delta.as_ref().and_then(|d| d.text.as_ref()) {
                     if event.event_type == "content_block_delta" {
-                        if let Some(delta) = &event.delta {
-                            if let Some(text) = &delta.text {
-                                use std::io::Write;
-                                print!("{}", text);
-                                std::io::stdout().flush().ok();
-                                full_response.push_str(text);
-                            }
-                        }
+                        print!("{text}");
+                        std::io::stdout().flush().ok();
+                        full_response.push_str(text);
                     }
                 }
             }

@@ -1,3 +1,24 @@
+//! Retrieval-Augmented Generation (RAG) layer.
+//!
+//! The idea: before asking the LLM to break down scene 47, give it context
+//! about what happened in earlier scenes. Without this, the LLM analyzes
+//! each scene in isolation and misses continuity (a character introduced on
+//! page 5, a prop that reappears on page 90).
+//!
+//! Two phases:
+//!
+//! **Indexing** ([`index_scenes`]): runs once after parsing.
+//! - Chunks the script into single scenes + overlapping pairs
+//! - Embeds each chunk via Ollama (nomic-embed-text)
+//! - Stores chunks + vectors in SurrealDB (HNSW index for fast search)
+//! - Scans for characters, locations, and props to build an entity graph
+//!
+//! **Retrieval** ([`retrieve_context`]): runs before each scene's LLM call.
+//! - Embeds the current scene, finds the 3 most similar chunks
+//! - Fetches the last 3 completed scene breakdowns
+//! - Fetches the full entity graph
+//! - Assembles all of this into a text block that goes into the LLM prompt
+
 pub mod chunks;
 pub mod embeddings;
 pub mod graph;
@@ -6,105 +27,112 @@ use crate::db::{self, Db};
 use crate::llm::LlmClient;
 use crate::models::ParsedScene;
 
-/// Run the full RAG pipeline for a job: chunk → embed → store → build graph.
+const EMBED_TRUNCATE: usize = 6000;
+
+/// Index all scenes for RAG: create text chunks, embed them, store vectors,
+/// and build the entity graph. Call once per job, after parsing.
 pub async fn index_scenes(
     db_conn: &Db,
     llm: &LlmClient,
     job_id: &str,
     scenes: &[ParsedScene],
 ) -> Result<(), String> {
-    // 1. Create overlapping chunks
     let text_chunks = chunks::create_chunks(scenes);
 
-    // 2. Embed and store each chunk
     for chunk in &text_chunks {
-        // Truncate to ~6000 chars to stay within nomic-embed-text's 8192 token limit
-        let embed_text: String = chunk.text.chars().take(6000).collect();
+        let embed_text: String = chunk.text.chars().take(EMBED_TRUNCATE).collect();
         let embedding = llm
             .embed(&embed_text)
             .await
             .map_err(|e| format!("embedding error on scenes {:?}: {e}", chunk.scene_numbers))?;
 
-        let db_chunk = crate::models::Chunk {
-            id: None,
-            job_id: job_id.to_string(),
-            scene_numbers: chunk.scene_numbers.clone(),
-            text: chunk.text.clone(),
-            embedding,
-        };
-
-        db::store_chunk(db_conn, db_chunk)
-            .await
-            .map_err(|e| format!("chunk store error: {e}"))?;
+        db::store_chunk(
+            db_conn,
+            crate::models::Chunk {
+                id: None,
+                job_id: job_id.to_string(),
+                scene_numbers: chunk.scene_numbers.clone(),
+                text: chunk.text.clone(),
+                embedding,
+            },
+        )
+        .await
+        .map_err(|e| format!("chunk store error: {e}"))?;
     }
 
-    // 3. Extract entities and build graph
     graph::build_graph(db_conn, job_id, scenes)
         .await
-        .map_err(|e| format!("graph build error: {e}"))?;
-
-    Ok(())
+        .map_err(|e| format!("graph build error: {e}"))
 }
 
-/// Retrieve context for a scene: similar chunks + graph entities.
-#[allow(dead_code)]
+/// Build a context string for a single scene by pulling from three sources:
+/// recent breakdowns (structured continuity), similar text chunks (semantic
+/// overlap), and the entity graph (all known characters, locations, props).
+/// This gets prepended to the scene prompt before calling the LLM.
 pub async fn retrieve_context(
     db_conn: &Db,
     llm: &LlmClient,
     job_id: &str,
     scene: &ParsedScene,
-    prev_scenes: &[ParsedScene],
 ) -> Result<String, String> {
-    // Embed the current scene for similarity search (truncate for embed model limit)
     let scene_text = format!("{}\n{}", scene.heading, scene.body);
-    let embed_text: String = scene_text.chars().take(6000).collect();
+    let embed_text: String = scene_text.chars().take(EMBED_TRUNCATE).collect();
     let query_vec = llm
         .embed(&embed_text)
         .await
         .map_err(|e| format!("embed error: {e}"))?;
 
-    // Retrieve similar chunks
-    let similar = db::vector_search(db_conn, query_vec, job_id.to_string(), 5)
-        .await
-        .map_err(|e| format!("vector search error: {e}"))?;
+    let (similar, recent_breakdowns, entities) = (
+        db::vector_search(db_conn, query_vec, job_id.to_string(), 3)
+            .await
+            .map_err(|e| format!("vector search error: {e}"))?,
+        db::get_recent_scene_breakdowns(db_conn, job_id, 3)
+            .await
+            .map_err(|e| format!("breakdown fetch error: {e}"))?,
+        db::get_entities_for_job(db_conn, job_id.to_string())
+            .await
+            .map_err(|e| format!("entity fetch error: {e}"))?,
+    );
 
-    // Get graph entities
-    let entities = db::get_entities_for_job(db_conn, job_id.to_string())
-        .await
-        .map_err(|e| format!("entity fetch error: {e}"))?;
-
-    // Build context string
     let mut context = String::new();
 
-    // Previous scene summaries (last 2)
-    if !prev_scenes.is_empty() {
-        context.push_str("=== PREVIOUS SCENES ===\n");
-        for ps in prev_scenes.iter().rev().take(2).rev() {
-            context.push_str(&format!("Scene {}: {}\n", ps.scene_number, ps.heading));
-            // Truncate body to first 500 chars
-            let body_preview: String = ps.body.chars().take(500).collect();
-            context.push_str(&body_preview);
-            context.push_str("\n\n");
-        }
+    if !recent_breakdowns.is_empty() {
+        context.push_str("=== PREVIOUS SCENE BREAKDOWNS ===\n");
+        recent_breakdowns.iter().for_each(|bd| {
+            context.push_str(&format!(
+                "Scene {}: {} | Location: {} | Time: {} | Cast: {}\n",
+                bd.scene_number,
+                bd.scene_heading,
+                bd.location,
+                bd.time_of_day,
+                bd.cast.join(", ")
+            ));
+            if !bd.props.is_empty() {
+                context.push_str(&format!("  Props: {}\n", bd.props.join(", ")));
+            }
+        });
+        context.push('\n');
     }
 
-    // Similar chunks
     if !similar.is_empty() {
         context.push_str("=== SIMILAR/RELATED PASSAGES ===\n");
-        for chunk in &similar {
-            context.push_str(&chunk.text);
+        similar.iter().for_each(|chunk| {
+            let preview: String = chunk.text.chars().take(500).collect();
+            context.push_str(&preview);
             context.push_str("\n---\n");
-        }
+        });
     }
 
-    // Entity graph
     if !entities.is_empty() {
         context.push_str("=== KNOWN ENTITIES ===\n");
-        for ent in &entities {
-            if let (Some(kind), Some(name)) = (ent.get("kind"), ent.get("name")) {
-                context.push_str(&format!("- {}: {}\n", kind, name));
-            }
-        }
+        entities
+            .iter()
+            .filter_map(|ent| {
+                let kind = ent.get("kind")?;
+                let name = ent.get("name")?;
+                Some(format!("- {kind}: {name}\n"))
+            })
+            .for_each(|line| context.push_str(&line));
     }
 
     Ok(context)

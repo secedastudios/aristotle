@@ -158,13 +158,83 @@ h2 {
 .badge[data-status="queued"] { background: var(--color-border); color: var(--color-text); }
 .badge[data-status="parsing"] { background: #1e3a5f; color: #93c5fd; }
 .badge[data-status="embedding"] { background: #1e3a5f; color: #93c5fd; }
-.badge[data-status="analyzing"] { background: #3b2f00; color: var(--color-warning); }
+.badge[data-status="breaking down"] { background: #3b2f00; color: var(--color-warning); }
 .badge[data-status="done"] { background: #14532d; color: var(--color-success); }
 .badge[data-status="failed"] { background: #451a1a; color: var(--color-error); }
+
+.progress-text {
+  color: var(--color-text-muted);
+  font-size: 0.85rem;
+  margin-inline-start: var(--space-sm);
+}
 
 .subtitle {
   color: var(--color-text-muted);
   margin-block-end: var(--space-xl);
+}
+
+/* -- View toggle (CSS-only, no JS) -- */
+
+.results > input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.view-toggle {
+  display: flex;
+  gap: 0;
+  border: 1px solid var(--color-border);
+  border-radius: calc(var(--radius) / 2);
+  width: fit-content;
+  margin-block-end: var(--space-md);
+}
+
+.view-toggle label {
+  padding: var(--space-xs) var(--space-md);
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  transition: background 0.15s, color 0.15s;
+}
+
+.view-toggle label:first-child {
+  border-radius: calc(var(--radius) / 2) 0 0 calc(var(--radius) / 2);
+}
+
+.view-toggle label:last-child {
+  border-radius: 0 calc(var(--radius) / 2) calc(var(--radius) / 2) 0;
+}
+
+#view-report:checked ~ .view-toggle label[for="view-report"],
+#view-json:checked ~ .view-toggle label[for="view-json"] {
+  background: var(--color-primary);
+  color: var(--color-text-bright);
+}
+
+/* Show/hide panels based on which radio is checked */
+.view-report-content,
+.view-json-content {
+  display: none;
+}
+
+#view-report:checked ~ .view-report-content {
+  display: block;
+}
+
+#view-json:checked ~ .view-json-content {
+  display: block;
+}
+
+/* -- Markdown output -- */
+
+.markdown-output {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+  line-height: 1.7;
 }
 
 /* -- Back link -- */

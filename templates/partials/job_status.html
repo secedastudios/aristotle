@@ -1,5 +1,12 @@
-<section>
-  <p><span class="badge" data-status="{{ status }}">{{ status }}</span></p>
+<section id="job-status">
+  <p>
+    <span class="badge" data-status="{{ status }}">{{ status }}</span>
+    {% match progress %}
+      {% when Some with (p) %}
+      <span class="progress-text">{{ p }}</span>
+      {% when None %}
+    {% endmatch %}
+  </p>
 
   {% match error %}
     {% when Some with (msg) %}
@@ -10,17 +17,25 @@
   {% match result_json %}
     {% when Some with (json) %}
     <section class="results">
-      <h2>Breakdown JSON</h2>
-      <pre>{{ json }}</pre>
-    </section>
-    {% when None %}
-  {% endmatch %}
+      <input type="radio" id="view-report" name="view" value="report" checked>
+      <input type="radio" id="view-json" name="view" value="json">
 
-  {% match result_markdown %}
-    {% when Some with (md) %}
-    <section class="results">
-      <h2>Breakdown Report</h2>
-      <article class="markdown-output">{{ md }}</article>
+      <nav class="view-toggle" role="radiogroup" aria-label="Output format">
+        <label for="view-report">Report</label>
+        <label for="view-json">JSON</label>
+      </nav>
+
+      <article class="view-report-content">
+        {% match result_markdown %}
+          {% when Some with (md) %}
+          <pre class="markdown-output">{{ md }}</pre>
+          {% when None %}
+        {% endmatch %}
+      </article>
+
+      <article class="view-json-content">
+        <pre>{{ json }}</pre>
+      </article>
     </section>
     {% when None %}
       {% if !terminal %}

@@ -163,6 +163,7 @@ name = "aristotle"
 version = "0.1.0"
 dependencies = [
  "askama",
+ "async-stream",
  "axum",
  "base64",
  "chrono",

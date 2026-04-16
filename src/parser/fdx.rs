@@ -23,8 +23,7 @@ pub fn parse(data: &[u8]) -> Result<ParsedScript, ParseError> {
                     "Paragraph" => {
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"Type" {
-                                current_type =
-                                    String::from_utf8_lossy(&attr.value).to_string();
+                                current_type = String::from_utf8_lossy(&attr.value).to_string();
                             }
                         }
                     }
@@ -33,8 +32,7 @@ pub fn parse(data: &[u8]) -> Result<ParsedScript, ParseError> {
                     "Content" if in_title_page => {
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"Type" {
-                                current_tp_key =
-                                    String::from_utf8_lossy(&attr.value).to_string();
+                                current_tp_key = String::from_utf8_lossy(&attr.value).to_string();
                             }
                         }
                     }
